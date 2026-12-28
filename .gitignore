@@ -1,0 +1,4 @@
+/transit.sqlite*
+.env
+.env.*
+!.env.example
