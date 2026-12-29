@@ -1,15 +1,25 @@
-import { DAY, STATIC, LIVE } from './store.mjs'
+import { CITIES, SEARCH, STATIONS, SCHEDULE, HISTORY, LIVE } from './store.mjs'
 import { check, Unavailable, makeRequest, cities, search, detail, vehicles, station, label, norm, pair, validId } from './providers.mjs'
 
 const sourceNames = {primary:'车来了 · Tundrey', az:'ApiZero', amap:'高德地图'}
 const stamp = row => new Date(row.stamp).toISOString()
+const beijing = ms => new Date(ms + 8 * 3600_000).toISOString().slice(5,19).replace('T',' ') + ' 北京时间'
 function info(row, extra = '') {
-  const display = new Date(row.stamp + 8 * 3600_000).toISOString().slice(5,19).replace('T',' ')
-  return [sourceNames[row.data.source], row.cached && '缓存', extra, '更新于 ' + display + ' 北京时间'].filter(Boolean).join(' · ')
+  return [sourceNames[row.data.source], row.cached && '缓存', extra, '更新于 ' + beijing(row.stamp)].filter(Boolean).join(' · ')
 }
 const key = (...parts) => JSON.stringify(parts)
 const reference = (city, id, sid = '') => 'ref:' + key(city,id,sid)
 const primary = 'primary'
+
+function timetable(base, saved) {
+  const current = {data:base.data.schedule,stamp:base.stamp}
+  if (!saved || base.stamp-saved.stamp >= SCHEDULE) return current
+  // A weekly response can omit a fare or time that is still valid. Keep the
+  // daily snapshot together with its original timestamp in that case.
+  if (saved.stamp > base.stamp || ['first','last','fare'].some(k=>saved.data[k] && !current.data[k]))
+    return saved
+  return current
+}
 
 export class Transit {
   constructor(db, routes, {env = process.env, request = makeRequest(env)} = {}) {
@@ -47,34 +57,58 @@ export class Transit {
     return this.request(source,method,params,timeout)
   }
 
+  refresh(k, load) {
+    if (this.db.pending.has(k)) return
+    this.db.once(k,load).catch(err => {
+      // A failed refresh leaves the original value and its timestamp intact.
+      if (!(err instanceof Unavailable)) console.error('Background refresh failed:',err.name)
+    })
+  }
+
   // Only failures advance to the next provider. A validated [] is a success.
-  async choose(ctx, kind, args, ttl, handlers) {
+  async choose(kind, args, ttl, handlers) {
     let failure
     for (const [source, fn] of Object.entries(handlers)) {
       if (!fn || (source === 'amap' && !this.amap)) continue
       const k = (ttl === LIVE ? 'live:' : 'static:') + key(kind,args,source)
       try {
-        const result = await this.db.load(k,ttl,async () => {
+        return await this.db.load(k,ttl,async () => {
           const data = await fn()
           return { source, ...data }
         })
-        if (ttl !== LIVE) this.db.put('last:' + key(kind,args),result.data,result.stamp)
-        return result
       } catch(err) {
         if (!(err instanceof Unavailable)) throw err
         failure ||= err
       }
     }
-    if (ttl !== LIVE) {
-      const old = this.db.get('last:' + key(kind,args),7*DAY)
-      if (old) return {...old,stale:true}
-    }
     throw failure || new Unavailable()
+  }
+
+  // Keep the existing SQLite keys so previously cached data works after an upgrade.
+  async cached(kind, args, ttl, handlers) {
+    const k = 'last:' + key(kind,args)
+    const old = this.db.get(k,ttl+HISTORY)
+    const load = async () => {
+      const next = await this.choose(kind,args,ttl,handlers)
+      if (!old || old.data.source !== next.data.source || old.stamp !== next.stamp)
+        this.db.put(k,next.data,next.stamp)
+      return next
+    }
+    // A primary-only lookup must never use a backup's city or line IDs.
+    if (old && handlers[old.data.source]) {
+      if (this.db.now()-old.stamp >= ttl) {
+        this.refresh(k,load)
+        return {...old,stale:true}
+      }
+      if (old.data.source === primary) return old
+    }
+    // On a fresh backup hit, still try to recover the primary immediately.
+    return load()
   }
 
   async directory(ctx, onlyPrimary = false) {
     const save = (raw,backup) => this.db.transaction(()=>({cities:cities(raw,backup,this.db)}))
-    return this.choose(ctx,'cities',[],DAY,{
+    return this.cached('cities',[],CITIES,{
       primary:async () => save(await this.call(ctx,primary,'cities',{hot_only:'false'}),false),
       az:!onlyPrimary && (async () => save(await this.call(ctx,'az','cities',{}),true))
     })
@@ -104,7 +138,7 @@ export class Transit {
       check(!partial || out.lines.length || out.stops.length)
       return {...out,partial}
     }
-    const row = await this.choose(ctx,'search',[city,keyword],STATIC,{
+    const row = await this.cached('search',[city,keyword],SEARCH,{
       primary:async () => search(await this.call(ctx,primary,'search',{city_id:city,keyword}),primary,city),
       az:!onlyPrimary && (()=>combined('az')),
       amap:!onlyPrimary && (()=>combined('amap'))
@@ -132,7 +166,7 @@ export class Transit {
       check(ref.name)
       return this.call(ctx,'az',method,{city:cityName,line:ref.name,direction:which})
     }
-    const base = await this.choose(ctx,'line',tag,STATIC,{
+    const handlers = {
       primary:async () => {
         const d = await getMain()
         const raw = await this.call(ctx,primary,'lines/detail',{city_id:city,line_id:d.id})
@@ -156,12 +190,34 @@ export class Transit {
           ref.amapId ? {id:ref.amapId} : {city:cityName,keywords:ref.name})
         return detail(raw,'amap',ref)
       }
+    }
+    // A daily request may still be running as the weekly boundary is crossed.
+    const fetchDetail = source => this.db.once('detail:' + key(tag,source),handlers[source])
+    const base = await this.cached('line',tag,STATIONS,{
+      primary:()=>fetchDetail(primary),
+      az:()=>fetchDetail('az'),
+      amap:()=>fetchDetail('amap')
     })
     const r = base.data
-    const route = {stations:r.stations,from:r.from,to:r.to,schedule:r.schedule,targetStopName:r.targetStopName,
-      targetIsTerminal:r.targetIsTerminal,staticInfo:info(base,base.stale?'历史站表':''),staticSource:r.source}
+    // The detail endpoint returns both. A daily update must not reset the
+    // weekly station clock or change the target used to query live vehicles.
+    const scheduleKey = 'schedule:' + key('line',tag,r.source)
+    const times = timetable(base,this.db.get(scheduleKey))
+    const expired = this.db.now()-times.stamp >= SCHEDULE
+    if (expired && !base.stale && (r.source !== 'amap' || this.amap)) {
+      this.refresh(scheduleKey,async () => {
+        if (r.mainId) mainRef = {...ref,id:r.mainId,index:r.index}
+        const next = await fetchDetail(r.source)
+        this.db.put(scheduleKey,next.schedule)
+      })
+    }
+    let staticInfo = info(base,base.stale?'历史站表':'')
+    if (expired || times.stamp !== base.stamp)
+      staticInfo += ' · ' + (expired?'历史班次和票价':'班次和票价') + '更新于 ' + beijing(times.stamp)
+    const route = {stations:r.stations,from:r.from,to:r.to,schedule:times.data,targetStopName:r.targetStopName,
+      targetIsTerminal:r.targetIsTerminal,staticInfo,staticSource:r.source}
     try {
-      const row = await this.choose(ctx,'vehicles',[...tag,r.targetStopName,r.targetOrder],LIVE,{
+      const row = await this.choose('vehicles',[...tag,r.targetStopName,r.targetOrder],LIVE,{
         primary:r.mainId && (async () => vehicles(await this.call(ctx,primary,'lines/buses',{
           city_id:city,line_id:r.mainId,target_order:r.targetOrder,station_name:r.targetStopName
         }),primary,r)),
@@ -192,7 +248,7 @@ export class Transit {
     const saved = 'station:' + key(tag)
     let row
     try {
-      row = await this.choose(ctx,'stop',tag,LIVE,{
+      row = await this.choose('stop',tag,LIVE,{
         primary:async () => {
           let s = {physical:p.stop,namesake:p.namesake,stationId:p.stationId}
           if (p.stop.startsWith('alt:')) {
@@ -215,19 +271,26 @@ export class Transit {
       this.db.put(saved,{lines:row.data.lines, source:row.data.source},row.stamp)
     } catch (err) {
       if (!(err instanceof Unavailable)) throw err
-      row = this.db.get(saved,STATIC)
-      if (!row && ref.name && this.amap) {
-        const raw = await this.call(ctx,'amap',ref.amapId?'stopid':'stopname',
-          ref.amapId?{id:ref.amapId}:{city:cityName,keywords:ref.name})
-        row = this.db.put(saved,{...station(raw,'amap',city,ref),source:'amap'})
+      row = this.db.get(saved,SEARCH+HISTORY)
+      if (row && this.db.now()-row.stamp >= SEARCH) row.stale = true
+      if ((!row || row.stale) && ref.name && this.amap) {
+        const load = async () => {
+          const raw = await this.call(ctx,'amap',ref.amapId?'stopid':'stopname',
+            ref.amapId?{id:ref.amapId}:{city:cityName,keywords:ref.name})
+          const {lines} = station(raw,'amap',city,ref)
+          // A new live response may already have supplied the stop's lines.
+          return this.db.get(saved,SEARCH) || this.db.put(saved,{lines,source:'amap'})
+        }
+        if (row) this.refresh(saved,load)
+        else row = await this.db.once(saved,load)
       }
       if (!row) throw err
       row = {...row,unavailable:true}
     }
     this.db.transaction(()=>this.remember(city,row.data))
-    const extra = row.unavailable ? '仅途经线路，实时到站暂不可用' :
+    const extra = row.unavailable ? (row.stale?'历史途经线路':'仅途经线路')+'，实时到站暂不可用' :
       row.data.source === 'az' && !ref.azId ? '按同名站汇总，注意方向' : ''
-    return {...p,...row.data,arrivals:row.data.arrivals || [],arrivalsUnavailable:!!row.unavailable,status:'ok',info:info(row,extra),
+    return {...p,...row.data,arrivals:row.unavailable?[]:row.data.arrivals,arrivalsUnavailable:!!row.unavailable,status:'ok',info:info(row,extra),
       queriedAt:row.unavailable?'':stamp(row),expiresInMs:row.unavailable?0:120000-(this.db.now()-row.stamp)}
   }
 

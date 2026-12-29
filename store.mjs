@@ -2,7 +2,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 
 export const DAY = 86_400_000
-export const STATIC = 6 * 3600_000
+export const CITIES = 30 * DAY
+export const SEARCH = DAY
+export const STATIONS = 7 * DAY
+export const SCHEDULE = DAY
+export const HISTORY = 7 * DAY
 export const LIVE = 15_000
 
 // IDs for alternative providers must survive a restart (including saved favorites).
@@ -20,6 +24,12 @@ export class Store {
     this.db.exec('CREATE TABLE IF NOT EXISTS city_alias (local TEXT PRIMARY KEY, remote TEXT UNIQUE)')
     this.read = this.db.prepare('SELECT stamp,value FROM cache WHERE k=?')
     this.write = this.db.prepare('INSERT OR REPLACE INTO cache VALUES (?,?,?)')
+    // Both the per-provider and last-success keys start with prefix:["kind",...
+    this.clean = this.db.prepare(`DELETE FROM cache WHERE k NOT LIKE 'ref:%' AND stamp <= CASE
+      WHEN k LIKE 'live:%' THEN ?
+      WHEN k LIKE '%:["cities",%' THEN ?
+      WHEN k LIKE '%:["line",%' THEN ?
+      ELSE ? END`)
     this.pending = new Map()
     this.nextClean = 0
   }
@@ -66,23 +76,29 @@ export class Store {
 
   put(key, data, stamp = this.now()) {
     if (this.nextClean <= this.now()) {
-      this.db.prepare("DELETE FROM cache WHERE (k LIKE 'live:%' AND stamp <= ?) OR (k NOT LIKE 'ref:%' AND stamp <= ?)").run(this.now()-LIVE, this.now()-7*DAY)
-      this.nextClean = this.now() + 60_000
+      const now = this.now()
+      this.clean.run(now-LIVE, now-CITIES-HISTORY, now-STATIONS-HISTORY, now-SEARCH-HISTORY)
+      this.nextClean = now + 60_000
     }
     this.write.run(key, stamp, JSON.stringify(data))
     return { data, stamp, cached: false }
   }
 
-  // Coalesce concurrent identical requests, including a failing primary.
-  async load(key, ttl, load) {
-    const hit = this.get(key, ttl)
-    if (hit) return hit
+  // Share both individual upstream calls and whole background failover chains.
+  once(key, load) {
     if (!this.pending.has(key)) {
-      const task = Promise.resolve().then(load).then(data => this.put(key, data))
+      const task = Promise.resolve().then(load)
       this.pending.set(key, task.finally(() => this.pending.delete(key)))
     }
     return this.pending.get(key)
   }
 
-  close() { this.db.close() }
+  async load(key, ttl, load) {
+    return this.get(key, ttl) || this.once(key, async () => this.put(key, await load()))
+  }
+
+  async close() {
+    while (this.pending.size) await Promise.allSettled(this.pending.values())
+    this.db.close()
+  }
 }
