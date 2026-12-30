@@ -180,7 +180,7 @@ export function detail(raw, source, ref) {
   const stations = stops.map(s => text(s.name))
   const targetStopName = stations.at(-1)
   const fmt = s => time(text(s).replace(/^(\d\d)(\d\d)$/, '$1:$2'))
-  return { name:text(name), from:text(from), to:text(to), stations, targetOrder:stops.at(-1).order, targetStopName,
+  return { name:text(name), from:text(from), to:text(to), stations, orders:stops.map(s=>s.order), targetOrder:stops.at(-1).order, targetStopName,
     targetIsTerminal:norm(to) === norm(targetStopName), schedule:{ first:fmt(first), last:fmt(last), fare:money(fare) } }
 }
 
@@ -192,28 +192,44 @@ export function vehicles(raw, source, route) {
   const buses = list(raw.buses)
   check(buses.length <= 200 && (!backup || raw.bus_count == null || raw.bus_count === buses.length))
   const items = []
+  const unlocatedEtas = []
   for (const b of buses) {
     const name = text(backup ? b.station : b.nextStop)
-    if (!name) continue
     const eta = b.eta?.travelTime
+    if (!name) {
+      if (!backup && integer(eta)) unlocatedEtas.push(eta)
+      continue
+    }
     items.push({ id:'vehicle-' + (items.length+1), ...(backup
       ? { state:'current', stopName:name, etaSeconds:null }
       : { state:'next_stop', nextStopName:name, etaSeconds:integer(eta) ? eta : null }) })
   }
-  return { vehicles:items, missingNextStopCount:buses.length-items.length, current:backup }
+  return { vehicles:items, missingNextStopCount:buses.length-items.length, unlocatedEtas, current:backup }
+}
+
+function arrivalTime(value, backup) {
+  if (!integer(value)) return ''
+  const ms = backup && value < 1e10 ? value*1000 : value
+  return ms >= Date.UTC(2000,0) && ms < Date.UTC(2100,0) ? new Date(ms).toISOString() : ''
 }
 
 export function station(raw, source, city, ref) {
   const arrivals = []
+  const missing = new Map()
   const rows = []
   function collect(buses, dir, name, order) {
     for (const b of list(buses)) {
       const az = source === 'az'
-      const etaSeconds = az ? (Number.isFinite(b.travel_minutes) ? Math.round(b.travel_minutes*60) : -1) : b.travelTime
-      if (!integer(etaSeconds) || !validId(dir.id) || !text(name)) continue
+      const minutes = b.travel_minutes
+      const etaSeconds = az ? (Number.isFinite(minutes) && minutes>=0 ? Math.round(minutes*60) : -1) : b.travelTime
+      check(validId(dir.id) && text(name))
+      if (!integer(etaSeconds)) {
+        missing.set(dir.id,(missing.get(dir.id) || 0)+1)
+        continue
+      }
       const at = az ? b.arrival_timestamp : b.arrivalTime
       arrivals.push({ lineId:dir.id, lineName:text(name), from:text(dir.from), to:text(dir.to),
-        targetOrder:order, etaSeconds, arrivalAt:integer(at) && at > 0 && at < 864e13 ? new Date(at).toISOString() : '',
+        targetOrder:order, etaSeconds, arrivalAt:arrivalTime(at,az),
         distanceMeters:integer(b.distanceToDest) ? b.distanceToDest : null, capacity:integer(b.capacity) ? b.capacity : null })
     }
   }
@@ -246,5 +262,7 @@ export function station(raw, source, city, ref) {
     check(lines.length)
   }
   arrivals.sort((a,b) => a.etaSeconds - b.etaSeconds)
-  return { lines, arrivals:arrivals.slice(0,200) }
+  const missingByLine = Array.from(missing,([lineId,count])=>({lineId,count}))
+  const missingTimeCount = missingByLine.reduce((n,line)=>n+line.count,0)
+  return { lines, arrivals:arrivals.slice(0,200), missingTimeCount, missingByLine }
 }

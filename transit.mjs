@@ -42,6 +42,8 @@ export class Transit {
       params = {...params,city_id}
     }
     if (source === 'az') {
+      // Polling may reuse a valid backup cache entry, but never buy another one.
+      check(!ctx.auto,'upstream_rate_limited')
       const day = new Date(Date.now()+8*3600_000).toISOString().slice(0,10)
       const counter = 'quota:' + day
       const count = this.db.get(counter)?.data || 0
@@ -157,7 +159,7 @@ export class Transit {
     return {...ref,...matches[0]}
   }
 
-  async line(ctx, ref) {
+  async line(ctx, ref, {view,boarding,stopName} = {}) {
     const {city,cityName} = ctx
     const tag = [city,ref.id,ref.name,ref.from,ref.to]
     let mainRef
@@ -193,12 +195,14 @@ export class Transit {
     }
     // A daily request may still be running as the weekly boundary is crossed.
     const fetchDetail = source => this.db.once('detail:' + key(tag,source),handlers[source])
-    const base = await this.cached('line',tag,STATIONS,{
+    // Reuse the just-resolved direction on the second half of a split request.
+    const resolved = view === 'vehicles' && this.db.get('last:' + key('line',tag),LIVE)
+    const base = resolved || await this.cached('line',tag,STATIONS,{
       primary:()=>fetchDetail(primary),
       az:()=>fetchDetail('az'),
       amap:()=>fetchDetail('amap')
     })
-    const r = base.data
+    let r = base.data
     // The detail endpoint returns both. A daily update must not reset the
     // weekly station clock or change the target used to query live vehicles.
     const scheduleKey = 'schedule:' + key('line',tag,r.source)
@@ -215,8 +219,27 @@ export class Transit {
     if (expired || times.stamp !== base.stamp)
       staticInfo += ' · ' + (expired?'历史班次和票价':'班次和票价') + '更新于 ' + beijing(times.stamp)
     const route = {stations:r.stations,from:r.from,to:r.to,schedule:times.data,targetStopName:r.targetStopName,
-      targetIsTerminal:r.targetIsTerminal,staticInfo,staticSource:r.source}
+      targetIsTerminal:r.targetIsTerminal,staticInfo,staticSource:r.source,staticStale:!!base.stale || expired}
+    if (view === 'stops') return {...route,status:'ok',source:r.source}
+    const index = Number(boarding)-1
+    if (boarding) check(index < r.stations.length-1 && r.stations[index] === stopName,'invalid_selection')
     try {
+      if (boarding) {
+        // Pre-upgrade caches contain names and the terminal order only. Never
+        // assume that a list index is a provider order or reset the weekly TTL.
+        if (r.mainId && !r.orders) {
+          mainRef = {...ref,id:r.mainId,index:r.index}
+          const fresh = await fetchDetail(primary)
+          check(fresh.mainId === r.mainId && key(fresh.stations) === key(r.stations),'unmatched_stop')
+          r = {...r,orders:fresh.orders}
+          for (const k of ['last:'+key('line',tag),'static:'+key('line',tag,primary)]) {
+            if (this.db.get(k)?.stamp === base.stamp) this.db.put(k,r,base.stamp)
+          }
+        }
+        r = {...r,targetOrder:r.orders?.[index],targetStopName:stopName}
+        route.targetStopName = stopName
+        route.targetIsTerminal = false
+      }
       const row = await this.choose('vehicles',[...tag,r.targetStopName,r.targetOrder],LIVE,{
         primary:r.mainId && (async () => vehicles(await this.call(ctx,primary,'lines/buses',{
           city_id:city,line_id:r.mainId,target_order:r.targetOrder,station_name:r.targetStopName
@@ -290,16 +313,22 @@ export class Transit {
     this.db.transaction(()=>this.remember(city,row.data))
     const extra = row.unavailable ? (row.stale?'历史途经线路':'仅途经线路')+'，实时到站暂不可用' :
       row.data.source === 'az' && !ref.azId ? '按同名站汇总，注意方向' : ''
-    return {...p,...row.data,arrivals:row.unavailable?[]:row.data.arrivals,arrivalsUnavailable:!!row.unavailable,status:'ok',info:info(row,extra),
+    const arrivals = row.unavailable ? [] : row.data.arrivals
+    const missingTimeCount = row.data.missingTimeCount || 0
+    const arrivalStatus = row.unavailable ? 'unavailable' : missingTimeCount ?
+      (arrivals.length ? 'partial' : 'missing_time') : (arrivals.length ? 'reported' : 'empty')
+    return {...p,...row.data,arrivals,missingTimeCount,missingByLine:row.data.missingByLine || [],arrivalStatus,
+      arrivalsUnavailable:!!row.unavailable || arrivalStatus==='missing_time',status:'ok',info:info(row,extra),
       queriedAt:row.unavailable?'':stamp(row),expiresInMs:row.unavailable?0:120000-(this.db.now()-row.stamp)}
   }
 
   async run(path, params) {
     const ctx = {end:Date.now()+13100}
+    const lineOptions = ['view?','auto?','boarding?','stopName?']
     const fields = {
-      '/api/realtime/status':[], '/api/realtime':['route','direction'], '/api/transit/cities':[],
-      '/api/transit/search':['city','keyword'], '/api/transit/line':['city','line'],
-      '/api/transit/stop-lines':['city','stop','namesake?','stationId?','stopName?']
+      '/api/realtime/status':[], '/api/realtime':['route','direction',...lineOptions], '/api/transit/cities':[],
+      '/api/transit/search':['city','keyword'], '/api/transit/line':['city','line',...lineOptions],
+      '/api/transit/stop-lines':['city','stop','namesake?','stationId?','stopName?','auto?']
     }[path]
     check(fields,'unknown_endpoint')
     const p = Object.fromEntries(params)
@@ -312,6 +341,11 @@ export class Transit {
         k==='city' ? /^\d{3,5}$/.test(v) : validId(v),'invalid_selection')
     }
     if (path.endsWith('/status')) return {status:'configured',source:'primary'}
+    check(!p.view || ['stops','vehicles'].includes(p.view),'invalid_selection')
+    check(!p.auto || p.auto==='1' && (p.view || path.endsWith('/stop-lines')),'invalid_selection')
+    if (p.boarding || p.stopName && !p.stop)
+      check(p.view==='vehicles' && /^[1-9][0-9]{0,2}$/.test(p.boarding) && p.stopName,'invalid_selection')
+    ctx.auto = p.auto === '1'
     if (path.endsWith('/cities')) {
       const row = await this.directory(ctx)
       return {...row.data,status:'ok',info:info(row,row.stale?'历史目录':'')}
@@ -333,7 +367,7 @@ export class Transit {
     const ref = p.route ? this.routes.get(p.route + '/' + p.direction) :
       this.db.get(reference(p.city,p.line))?.data || {id:p.line}
     check(ref,'invalid_selection')
-    try { return {...p,...await this.line(ctx,ref)} }
+    try { return {...p,...await this.line(ctx,ref,p)} }
     catch(err) {
       if (err.code === 'unsupported') return {...p,status:'unsupported',source:primary}
       throw err

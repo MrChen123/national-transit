@@ -1,0 +1,147 @@
+/* Compact layout overrides the published theme. */
+.header-content { min-height: 62px; gap: 10px }
+.brand-icon { width: 35px; height: 35px; border-radius: 11px }
+.brand-text > span, .hero-kicker, .hero-subtitle, .workspace-label, .detail-kicker { display: none }
+.main-content { padding-top: 16px }
+.hero { min-height: 0; padding: 20px 23px; border-radius: 18px; box-shadow: 0 6px 18px #13373b0d }
+.hero-graphic { width: 214px; right: 12px; opacity: 1; top: 50%; transform: translateY(-50%) }
+.hero h1, .city-field label {
+  position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); margin: 0
+}
+.hero-content {
+  width: calc(100% - 222px); display: grid; grid-template-columns: minmax(280px, 1fr) minmax(310px, 1.24fr);
+  align-items: center; gap: 10px 18px
+}
+.city-picker { display: contents }
+.city-controls { grid-template-columns: minmax(90px,.85fr) minmax(130px,1fr) }
+.city-field :is(select,input) { min-height: 46px; background-color: #ffffff0f; border-color: #739b98; border-radius: 10px }
+.city-field option { color: #172d32; background: #fff }
+.city-directory { grid-row: 2; margin: 0; font-size: 11px; color: #cde0df; overflow-wrap: anywhere; text-wrap: balance }
+.search-form { grid-row: 1; grid-column: 2; margin: 0; padding: 4px 4px 4px 13px; border-radius: 11px; box-shadow: none }
+.search-form input, .search-button { height: 38px; min-height: 38px }
+.quick-links { margin: 0; gap: 7px }
+.quick-links button { padding: 3px 10px; min-height: 29px }
+.workspace { margin-top: 18px }
+.route-option { min-height: 52px }
+.route-tag { font-variant-numeric: tabular-nums }
+.detail-overview { padding: 19px 24px 14px }
+.detail-heading { gap: 10px }
+.detail-heading h2 { font-size: 29px; margin: 0 }
+.detail-icon { width: 39px; height: 39px; border-radius: 11px }
+.direction-select { margin-top: 14px }
+.direction-button { gap: 3px; padding: 9px 13px }
+.direction-button[aria-pressed=true] { border-color: #429284; background: #e8f6f1 }
+.direction-endpoints { font-size: 15px }
+.schedule-grid { margin-top: 12px; padding: 9px 0; background: #f4f7f6 }
+.schedule-grid > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 3px 10px }
+.schedule-grid dt { font-size: 12px }
+.schedule-grid dd, .schedule-grid .fare-value { margin: 0; font-size: 17px; letter-spacing: .01em }
+.schedule-note { margin-top: 6px; line-height: 1.5 }
+.data-origin, .live-foot { font-size: 12px; line-height: 1.6; color: #416c65; overflow-wrap: anywhere; text-wrap: pretty }
+.citation { text-wrap: pretty }
+.data-origin:empty, .trip-mark:empty { display: none }
+.list-header .data-origin { margin-top: 6px; color: var(--muted); font-size: 11px }
+.realtime-section { padding: 0 24px 17px }
+.live-panel {
+  --status-border: #bbded2; --status-color: #125d51; background: #eff9f4; padding: 14px 17px;
+  color: var(--status-color); border: 1px solid var(--status-border); border-radius: 14px
+}
+.live-panel.warning { --status-border: #e4cfaa; --status-color: #85551e; background: #fff9ef }
+.live-top, .live-meta, .live-foot, .trip-head, .trip-button, .arrival-filter, .stop-times li { display: flex; align-items: center }
+.live-top, .live-foot, .trip-head { justify-content: space-between; gap: 8px }
+.live-meta { gap: 6px; font-weight: 640; font-size: 12px }
+.live-meta .icon { width: 17px; height: 17px }
+#live-title { font-size: 21px; margin-top: 4px; line-height: 1.4; overflow-wrap: anywhere }
+.refresh-button { font-size: 13px; min-height: 38px; padding-inline: 12px; flex-shrink: 0; border-color: #b9d8cf }
+.live-note { font-size: 13px; color: var(--muted); margin: 5px 0; line-height: 1.6 }
+.live-foot { flex-wrap: wrap; gap: 0 12px; margin-top: 6px; font-size: 11px }
+.vehicle-list li { font-size: 14px; gap: 4px 12px }
+.vehicle-list .eta { font-weight: 650; color: var(--teal); margin-left: auto }
+.stations-section { padding: 16px 24px 20px }
+.station-note, .citation { margin-top: 4px }
+.station-list { margin-top: 9px; counter-reset: stop }
+.station { min-height: 38px; font-size: 14px; counter-increment: stop }
+.station-list:not(:has(.station-gap)) .station-name::before {
+  content: counter(stop, decimal-leading-zero); display: inline-block; margin-right: 12px;
+  color: #5f7876; font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums
+}
+.trip-mark { order: 1; background: #126d62; color: white; padding: 3px 7px; border-radius: 6px; font-size: 12px }
+.station:has(.trip-mark:not(:empty)) { background: #eaf7f2; border-radius: 9px }
+.arrival-filter { flex-wrap: wrap; margin-block: 10px; gap: 6px }
+.station-direction-button { min-height: 32px; font-size: 12px }
+.stop-times { margin: 6px 0; padding: 0; list-style: none; max-height: 265px; overflow-y: auto }
+.stop-times li { padding: 9px 0; border-top: 1px solid var(--line); gap: 4px 10px; flex-wrap: wrap; font-size: 13px }
+.stop-times strong { color: var(--dark-teal); margin-left: auto }
+.stop-times span:nth-child(n+3) { font-size: 12px; color: var(--muted) }
+.trip-button, .trip-primary { background: var(--teal); color: white; font-weight: 650; border: 0; border-radius: 10px }
+.trip-button { padding: 8px 13px; gap: 6px; font-size: 13px; min-height: 36px; white-space: nowrap }
+.trip-button:hover, .trip-primary:hover { background: var(--dark-teal) }
+.trip-dialog { width: min(410px,92vw); max-height: 87dvh; color: var(--ink); padding: 22px; border: none; border-radius: 20px; box-shadow: 0 20px 80px #0c383738 }
+.trip-dialog::backdrop { background: #0b302f66 }
+.trip-head { margin-bottom: 18px }
+.trip-head h2 { font-size: 21px }
+.trip-dialog button { min-height: 38px; padding: 6px 9px }
+.trip-dialog button:disabled { opacity: .55; cursor: default }
+.trip-editor, .trip-stop, .trip-options { display: grid; gap: 9px; font-size: 14px }
+.trip-stop { gap: 5px; color: var(--muted); font-size: 13px }
+.trip-stop select { padding: 10px; color: var(--ink); background: #fff; border: 1px solid #bcd2cc; border-radius: 9px; width: 100%; min-width: 0; font-size: 15px }
+.trip-primary { margin-top: 7px }
+.trip-clear { border: 0; display: block; width: 100%; background: transparent; margin-top: 10px; color: var(--muted); font-size: 13px }
+.trip-current, .trip-instruction { background: var(--teal-wash); padding: 12px; border-radius: 10px; margin: 0 0 12px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere }
+@media (max-width: 1040px) {
+  .hero-content { width: 100% }
+  .hero-graphic { display: none }
+}
+@media (max-width: 850px) {
+  .hero { padding: 16px }
+  .hero-content { gap: 9px 14px }
+  .direction-select { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .direction-button:only-child { grid-column: 1 / -1 }
+  .direction-endpoints { font-size: 13px }
+  .schedule-grid > div { flex-direction: column; align-items: center; padding: 0 4px }
+}
+@media (max-width: 760px) {
+  .header-content { min-height: 55px }
+  .brand-icon { height: 32px; width: 32px }
+  .brand-text strong { font-size: 16px }
+  .header-meta { gap: 7px }
+  .main-content { padding-top: 10px }
+  .hero { border-radius: 15px; padding: 13px 14px }
+  .hero-content { grid-template-columns: minmax(0,1fr); gap: 9px }
+  .city-controls { grid-template-columns: minmax(80px,.8fr) minmax(130px,1fr) }
+  .city-field :is(select,input) { min-height: 38px; font-size: 14px }
+  .city-directory { grid-row: auto; font-size: 10px }
+  .city-directory:has(> span:only-child) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .search-form { grid-column: 1; grid-row: auto }
+  .search-form input, .search-button { height: 36px; min-height: 36px }
+  .quick-links { gap: 6px }
+  .quick-links button { font-size: 12px; padding-inline: 9px }
+  .workspace { margin-top: 12px; gap: 12px }
+  .route-panel[data-home="true"] { order: 2 }
+  .detail-overview { padding: 14px 14px 11px }
+  .detail-heading { gap: 8px }
+  .detail-heading h2 { font-size: 24px }
+  .detail-icon { width: 34px; height: 34px; border-radius: 10px }
+  .detail-icon .icon { width: 21px; height: 21px }
+  .direction-select { margin-top: 11px; gap: 7px }
+  .direction-button { padding: 8px; gap: 2px }
+  .schedule-grid { margin-top: 10px; padding: 7px 0 }
+  .schedule-grid dd, .schedule-grid .fare-value { font-size: 16px }
+  .schedule-note { font-size: 11px }
+  .realtime-section { padding: 0 13px 13px }
+  .live-panel { padding: 12px }
+  #live-title { font-size: 18px }
+  .live-note { font-size: 12px }
+  .live-foot { gap: 1px 8px }
+  .vehicle-list .eta { margin-left: 0 }
+  .stations-section { padding: 15px }
+  .trip-button { padding: 7px 9px; font-size: 12px }
+}
+@media (max-width: 390px) {
+  .trip-button svg, .quick-links > span, .schedule-grid dt svg { display: none }
+  .page-width { width: calc(100% - 20px) }
+  .direction-endpoints { font-size: 12px }
+  .direction-button { padding: 7px }
+  .quick-links { justify-content: space-between }
+  .quick-links button { flex: 1; min-width: 0; padding-inline: 3px }
+}

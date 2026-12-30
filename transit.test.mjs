@@ -23,18 +23,19 @@ function setup(t, env={AMAP_KEY:'mock'}) {
   let now = Date.now()
   const db = new Store(':memory:',()=>now)
   t.after(()=>db.close())
-  const called = [], fail = new Set()
+  const called = [], requests = [], fail = new Set()
   const sample = structuredClone({...raw, line:alt,'line-live':{...alt,buses:[{station:'中医院'}]},
     'line-search':{lines:[{...alt,has_reverse:true}]},stations:{stations:[{name:'中医院',station_id:'z1'}]},
     'station-live':{station:'中医院',lines:[{line:'113路',directions:[{start:route.from,terminal:route.to,direction:1,buses:[{travel_minutes:2}]}]}]},
     linename:{buslines:[{name:'113路(客运总站--火车站)',start_stop:route.from,end_stop:route.to,busstops:[{name:route.from},{name:route.to}]}]}})
-  const service = new Transit(db,frontend().routes,{env,request:async (src,path)=>{
+  const service = new Transit(db,frontend().routes,{env,request:async (src,path,params)=>{
     called.push(path)
+    requests.push({src,path,params})
     if (fail.has(path)) throw new Unavailable('upstream_timeout')
     return sample[path]
   }})
   const run = (path,params) => service.run('/api/'+path,new URLSearchParams(params))
-  return {db,sample,called,fail,run,advance:x=>{now+=x},
+  return {db,sample,called,requests,fail,run,advance:x=>{now+=x},
     count:path=>called.filter(x=>x===path).length,
     settled:()=>Promise.allSettled(db.pending.values()),
     cities:()=>run('transit/cities'),
@@ -458,6 +459,160 @@ test('API errors are sanitized, no redirect with backend key',async ()=>{
     return Response.json({code:999,msg:'private'})
   })
   await assert.rejects(api('az','cities',{},500),{message:'upstream_error'})
+})
+
+test('station distinguishes missing estimates from no buses, including partial results by direction',async t=>{
+  const f=setup(t)
+  const lines=f.sample['stops/detail'].stations[0].lines
+  lines[0].buses=[{travelTime:null}]
+  const missing=await f.stop()
+  assert.equal(missing.arrivalStatus,'missing_time')
+  assert.equal(missing.missingTimeCount,1)
+  assert.equal(missing.arrivalsUnavailable,true)
+  assert.ok(missing.queriedAt)
+  assert.equal(f.count('station-live'),0)
+  f.advance(LIVE)
+  lines.push({...dir,lineId:'q2',buses:[{travelTime:80},{travelTime:0},{travelTime:-1}]})
+  const partial=await f.stop()
+  assert.equal(partial.arrivalStatus,'partial')
+  assert.deepEqual(partial.missingByLine,[{lineId:'q1',count:1},{lineId:'q2',count:1}])
+  assert.deepEqual(partial.arrivals.map(b=>b.etaSeconds),[0,80])
+  assert.equal(partial.arrivalsUnavailable,false)
+  f.advance(LIVE)
+  lines.forEach(l=>l.buses=[])
+  assert.equal((await f.stop()).arrivalStatus,'empty')
+  f.advance(LIVE)
+  f.fail.add('stops/detail')
+  const failed=await f.run('transit/stop-lines',{city:'383',stop:'s1',stationId:'bus1',auto:'1'})
+  assert.equal(failed.arrivalStatus,'unavailable')
+  assert.equal(failed.queriedAt,'')
+  assert.equal(failed.lines.length,2)
+})
+
+test('backup station normalizes seconds and milliseconds and never invents missing times',async t=>{
+  const f=setup(t)
+  await f.search()
+  f.fail.add('stops/detail')
+  f.sample['station-live'].lines[0].directions[0].buses=[{travel_minutes:null},
+    {travel_minutes:1,arrival_timestamp:1800000000},{travel_minutes:1.5,arrival_timestamp:1800000030000}]
+  const r=await f.stop()
+  assert.equal(r.source,'az')
+  assert.equal(r.missingTimeCount,1)
+  assert.deepEqual(r.arrivals.map(b=>b.arrivalAt),[1800000000000,1800000030000].map(ms=>new Date(ms).toISOString()))
+})
+
+test('105 schedule and stations are independent of a pending live lookup on both line endpoints',async t=>{
+  const f=setup(t,{APIZERO_DAILY_LIMIT:'0'})
+  const line={name:'105路',lineId:'qd105',startSn:'城东站',endSn:'城西站',firstTime:'0625',price:'3'}
+  f.sample.search={lines:[line],stations:[]}
+  f.sample['lines/detail']={line,stations:[{order:1,sn:'城东站'},{order:2,sn:'城西站'}]}
+  const p={route:'105',direction:'outbound'}
+  const first=await f.run('realtime',{...p,view:'stops'})
+  assert.deepEqual(first.stations,['城东站','城西站'])
+  assert.deepEqual(first.schedule,{first:'06:25',last:'',fare:'3元'})
+  assert.equal(first.vehicles,undefined)
+  const online=await f.run('transit/line',{city:'383',line:'qd105',view:'stops'})
+  assert.deepEqual(online.stations,first.stations)
+  assert.equal(f.count('lines/buses'),0)
+  const gate=Promise.withResolvers()
+  f.sample['lines/buses']=gate.promise
+  const live=f.run('realtime',{...p,view:'vehicles'})
+  await new Promise(done=>setImmediate(done))
+  try {
+    assert.equal(f.count('lines/buses'),1)
+    assert.deepEqual((await f.run('realtime',{...p,view:'stops'})).stations,first.stations)
+  } finally { gate.reject(new Unavailable('upstream_timeout')) }
+  const result=await live
+  assert.equal(result.status,'vehicles_unavailable')
+  assert.deepEqual(result.stations,first.stations)
+})
+
+test('automatic refresh never spends ApiZero quota, manual failover still works',async t=>{
+  const f=setup(t,{})
+  await f.search()
+  await f.local()
+  await f.stop()
+  f.advance(LIVE)
+  f.fail.add('lines/buses')
+  f.fail.add('stops/detail')
+  const params={route:'113',direction:'outbound',view:'vehicles',auto:'1'}
+  for (let i=0;i<3;i++) {
+    assert.equal((await f.run('realtime',params)).status,'vehicles_unavailable')
+    assert.equal((await f.run('transit/stop-lines',{city:'383',stop:'s1',stationId:'bus1',auto:'1'})).arrivalStatus,'unavailable')
+    f.advance(DAY)
+  }
+  assert.ok(!f.requests.some(q=>q.src==='az'))
+  assert.equal((await f.local()).source,'az')
+  assert.equal((await f.stop()).source,'az')
+})
+
+test('split views reuse a backup selection briefly and then retry the primary',async t=>{
+  const f=setup(t,{})
+  const args={route:'113',direction:'outbound'}
+  f.fail.add('search')
+  const result=await f.run('realtime',{...args,view:'stops'})
+  assert.equal(result.staticSource,'az')
+  assert.equal(f.count('line-live'),0)
+  const vehicles=()=>f.run('realtime',{...args,view:'vehicles'})
+  assert.equal((await vehicles()).source,'az')
+  assert.equal(f.count('search'),1)
+  f.fail.clear()
+  f.advance(LIVE)
+  assert.equal((await vehicles()).source,'primary')
+  assert.equal(f.count('search'),2)
+})
+
+test('an automatic cold retry cannot spend quota on a search, route or station',async t=>{
+  const f=setup(t,{})
+  f.fail.add('search')
+  f.fail.add('stops/detail')
+  await assert.rejects(f.run('realtime',{route:'113',direction:'outbound',view:'stops',auto:'1'}),{code:'upstream_timeout'})
+  await assert.rejects(f.run('transit/stop-lines',{city:'383',stop:'s1',stopName:'中医院',auto:'1'}),{code:'upstream_timeout'})
+  assert.ok(f.requests.every(q=>q.src==='primary'))
+  assert.equal(f.db.db.prepare("SELECT count(*) n FROM cache WHERE k LIKE 'quota:%'").get().n,0)
+})
+
+test('commute vehicle target is the validated boarding station and has a separate cache',async t=>{
+  const f=setup(t)
+  const p={route:'113',direction:'outbound',view:'vehicles',boarding:'2',stopName:'人民桥'}
+  f.sample['lines/detail'].stations=[{sn:route.from,order:1},{sn:'人民桥',order:4},{sn:route.to,order:8}]
+  f.sample['lines/buses']={targetOrder:8,buses:[{nextStop:'人民桥',eta:{travelTime:600}}]}
+  assert.equal((await f.local()).vehicles[0].etaSeconds,600)
+  f.sample['lines/buses']={targetOrder:4,buses:[{nextStop:'人民桥',eta:{travelTime:90}},{nextStop:'人民桥'}]}
+  const result=await f.run('realtime',p)
+  assert.equal(result.targetStopName,'人民桥')
+  assert.equal(result.targetIsTerminal,false)
+  assert.equal(result.vehicles[0].etaSeconds,90)
+  assert.equal(result.vehicles[1].etaSeconds,null)
+  assert.equal(f.requests.at(-1).params.target_order,4)
+  assert.equal(f.requests.at(-1).params.station_name,'人民桥')
+  assert.equal((await f.local()).vehicles[0].etaSeconds,600)
+  for(const bad of [{boarding:'3'},{boarding:'0'},{stopName:route.from},{view:'stops'},{auto:'true'}])
+    await assert.rejects(f.run('realtime',{...p,...bad}),{code:'invalid_selection'})
+  assert.equal(f.count('lines/buses'),2)
+})
+
+test('legacy station lists are enriched on demand without guessing orders or extending their lifetime',async t=>{
+  const f=setup(t,{})
+  const stops=Array.from({length:12},(_,i)=>({sn:i===0?route.from:i===11?route.to:'站'+i,order:i*2+1}))
+  f.sample['lines/detail'].stations=stops
+  const args={route:'113',direction:'outbound'}
+  const first=await f.run('realtime',{...args,view:'stops'})
+  const k='last:["line",["383",null,"113","客运总站","火车站"]]'
+  const old=f.db.get(k)
+  delete old.data.orders
+  f.db.put(k,old.data,old.stamp)
+  f.advance(60_000)
+  f.sample['lines/buses']={targetOrder:19,buses:[{eta:{travelTime:50}}]}
+  const query=()=>f.run('realtime',{...args,view:'vehicles',boarding:'10',stopName:'站9'})
+  const bus=await query()
+  assert.equal(bus.status,'ok')
+  assert.equal(bus.missingNextStopCount,1)
+  assert.deepEqual(bus.unlocatedEtas,[50])
+  assert.equal(f.requests.at(-1).params.target_order,19)
+  assert.deepEqual((await query()).stations,first.stations)
+  assert.equal(f.count('lines/detail'),2)
+  assert.equal(f.db.get(k).stamp,old.stamp)
 })
 
 test('local server only serves app assets and validates requests',async t=>{
